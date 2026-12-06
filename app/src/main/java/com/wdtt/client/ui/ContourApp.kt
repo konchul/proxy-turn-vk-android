@@ -55,6 +55,7 @@ internal class ContourApp(private val activity: MainActivity) {
     private lateinit var view: WebView
     private var ready = false
     private var pendingOpen: String? = null
+    private var pendingMessage: String? = null
     private var importBypass = false
     private var exportBytes: ByteArray? = null
     private var adminEntries = emptyList<AdminApiClient.AdminPassword>()
@@ -135,6 +136,8 @@ internal class ContourApp(private val activity: MainActivity) {
                 emitTunnel()
                 pendingOpen?.let { send("qwdttOpen", it) }
                 pendingOpen = null
+                pendingMessage?.let { send("qwdttMessage", it) }
+                pendingMessage = null
             }
         }
         view.webChromeClient = WebChromeClient()
@@ -180,7 +183,7 @@ internal class ContourApp(private val activity: MainActivity) {
 
     private fun open(page: String) { if (ready) send("qwdttOpen", page) else pendingOpen = page }
 
-    private fun message(text: String) { send("qwdttMessage", text) }
+    private fun message(text: String) { if (ready) send("qwdttMessage", text) else pendingMessage = text }
 
     private fun send(name: String, value: Any) {
         // The local script can request its first snapshot before onPageFinished.
@@ -243,6 +246,7 @@ internal class ContourApp(private val activity: MainActivity) {
         SettingsStore.awaitMigrations(activity)
         val active = settings.currentProfileId.first()
         emitTunnel()
+        val profileList = profiles.profiles.first()
         return obj(
             "active" to active, "role" to settings.interfaceRole.first(), "mode" to settings.connectionMode.first(),
             "aes" to settings.rawAesMode.first(), "tcp" to settings.turnTcpEnabled.first(),
@@ -253,12 +257,22 @@ internal class ContourApp(private val activity: MainActivity) {
             "autoRoutes" to settings.bypassAutoRefresh.first(), "whitelist" to settings.isWhitelist.first(),
             "routes" to settings.bypassRoutes.first(), "socksPort" to settings.socksPort.first(), "socksAuth" to settings.socksAuthEnabled.first(),
             "dns" to obj("key" to settings.goDnsPreset.first(), "ip" to settings.goDnsCustom.first(), "url" to settings.goDnsDohCustom.first()),
-            "profiles" to array(profiles.profiles.first()) {
-                obj("id" to it.id, "name" to it.name, "flag" to it.countryFlag, "groupId" to it.groupId,
+            "profiles" to array(profileList) {
+                obj("id" to it.id, "name" to it.name,
+                    "flag" to SubscriptionImport.normalizeCountryFlag(it.countryFlag),
+                    "groupId" to it.groupId,
                     "ping" to PingHelper.pingResults[it.id]?.takeIf { ms -> ms >= 0 })
             },
             "groups" to array(profiles.groups.first()) { obj("id" to it.id, "name" to it.name) },
-            "subscriptions" to array(profiles.subscriptions.first()) { obj("id" to it.id, "name" to it.name) },
+            "subscriptions" to array(profiles.subscriptions.first()) {
+                obj(
+                    "id" to it.id,
+                    "name" to it.name,
+                    "groupId" to it.groupId,
+                    "url" to it.url,
+                    "count" to profileList.count { p -> p.groupId == it.groupId },
+                )
+            },
             "servers" to array(servers.servers.first()) { obj("id" to it.id, "name" to it.name, "host" to it.ip) },
         )
     }
@@ -303,8 +317,9 @@ internal class ContourApp(private val activity: MainActivity) {
                         catch (exception: Exception) { message(exception.message ?: "Ошибка импорта") }
                     }
                 }.addOnFailureListener { message("Не удалось открыть сканер QR") }
-            "subscription.add" -> profiles.addSubscription(args.getString("url")).getOrThrow()
-            "subscription.refresh" -> profiles.refreshSubscription(args.getString("id")).getOrThrow()
+            "subscription.add" -> importSubscriptionUrl(args.getString("url"))
+            "subscription.refresh" -> refreshSubscriptions(args.optString("id"))
+            "subscription.delete" -> deleteSubscription(args.getString("id"))
             "folder.create" -> profiles.saveGroup(ProfileGroup(UUID.randomUUID().toString(), args.required("name")))
             "ports.read" -> return readPorts()
             "ports.save" -> savePorts(args)
@@ -561,10 +576,17 @@ internal class ContourApp(private val activity: MainActivity) {
     fun importUri(uri: Uri, bypass: Boolean = false) {
         scope.launch {
             try {
+                SettingsStore.awaitMigrations(activity)
                 writes.withLock {
                     val raw = uri.toString()
-                    if (SubscriptionImport.isConfigLink(raw) || uri.scheme == "wdtt") importText(raw)
-                    else {
+                    val scheme = uri.scheme?.lowercase()
+                    if (
+                        SubscriptionImport.isConfigLink(raw) ||
+                            SubscriptionImport.isSubscriptionDeepLink(raw) ||
+                            scheme in setOf("wdtt", "qwdtt", "27white")
+                    ) {
+                        importText(raw)
+                    } else {
                         val bytes = withContext(Dispatchers.IO) {
                             activity.contentResolver.openInputStream(uri)?.use { readLimited(it, 4_194_304) }
                                 ?: error("Не удалось прочитать файл")
@@ -604,8 +626,63 @@ internal class ContourApp(private val activity: MainActivity) {
         for (entry in entries) profiles.saveProfile(entry)
     }
 
+    private suspend fun refreshSubscriptions(id: String) {
+        val targetId = id.trim()
+        if (targetId.isNotEmpty()) {
+            profiles.refreshSubscription(targetId).getOrThrow()
+            return
+        }
+        val subs = profiles.subscriptions.first()
+        require(subs.isNotEmpty()) { "Нет подписок" }
+        var firstErr: Throwable? = null
+        var ok = 0
+        for (sub in subs) {
+            val res = profiles.refreshSubscription(sub.id)
+            if (res.isSuccess) ok++ else if (firstErr == null) firstErr = res.exceptionOrNull()
+        }
+        if (ok == 0 && firstErr != null) throw firstErr
+    }
+
+    private suspend fun deleteSubscription(id: String) {
+        val targetId = id.trim()
+        val sub = profiles.getSubscriptionOnce(targetId) ?: error("Подписка не найдена")
+        val activeId = settings.currentProfileId.first()
+        val activeInSub = sub.groupId.isNotBlank() &&
+            profiles.profiles.first().any { it.id == activeId && it.groupId == sub.groupId }
+        if (activeInSub && tunnelBusy()) {
+            TunnelControl.stop(activity)
+        }
+        profiles.deleteSubscription(targetId)
+    }
+
+    private suspend fun importSubscriptionUrl(url: String) {
+        val trimmed = url.trim()
+        val existing = profiles.subscriptions.first().firstOrNull { it.url.equals(trimmed, ignoreCase = true) }
+        val groupId = if (existing != null) {
+            profiles.refreshSubscription(existing.id).getOrThrow()
+            profiles.subscriptions.first().firstOrNull { it.id == existing.id }?.groupId ?: existing.groupId
+        } else {
+            profiles.addSubscription(trimmed).getOrThrow().groupId
+        }
+        val activeId = settings.currentProfileId.first()
+        val allProfiles = profiles.profiles.first()
+        if ((activeId.isBlank() || allProfiles.none { it.id == activeId }) && groupId.isNotBlank()) {
+            allProfiles.firstOrNull { it.groupId == groupId }
+                ?.let { profiles.applyProfile(activity, it.id) }
+        }
+    }
+
     private suspend fun importText(raw: String) {
-        val entries = parseProfiles(raw)
+        val normalized = raw.trim().removePrefix("\uFEFF")
+        SubscriptionImport.extractSubscriptionUrl(normalized)?.let {
+            importSubscriptionUrl(it)
+            return
+        }
+        if (normalized.startsWith("http://", ignoreCase = true) || normalized.startsWith("https://", ignoreCase = true)) {
+            importSubscriptionUrl(normalized)
+            return
+        }
+        val entries = parseProfiles(normalized)
         require(entries.isNotEmpty()) { "Не удалось прочитать профиль" }
         for (entry in entries) profiles.saveProfile(entry)
     }

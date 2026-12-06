@@ -234,10 +234,28 @@ class ProfilesStore(context: Context) {
         if (sub.url.isBlank()) return@withContext Result.failure(IllegalStateException("Адрес подписки пуст"))
 
         try {
+            val prevId = settings.currentProfileId.first()
+            val prevGroupProfiles = if (sub.groupId.isNotBlank()) {
+                profiles.first().filter { it.groupId == sub.groupId }
+            } else emptyList()
+            val prevIdx = prevGroupProfiles.indexOfFirst { it.id == prevId }
+            val prevActive = prevGroupProfiles.getOrNull(prevIdx)
+
             val parsed = SubscriptionImport.fetch(sub.url).getOrThrow()
             val groupName = parsed.subscriptionName?.trim()?.takeIf { it.isNotEmpty() } ?: sub.name
             importProfilesToGroup(groupName, parsed.profiles, fromSubscription = true)
             val groupId = findGroupByName(groupName)?.id ?: sub.groupId
+            if (prevActive != null && groupId.isNotBlank()) {
+                val updatedProfiles = profiles.first().filter { it.groupId == groupId }
+                val prevHost = PeerAddress.host(prevActive.peer)
+                val restored = updatedProfiles.firstOrNull { it.name == prevActive.name }
+                    ?: updatedProfiles.firstOrNull { PeerAddress.host(it.peer).equals(prevHost, ignoreCase = true) }
+                    ?: updatedProfiles.getOrNull(prevIdx)
+                    ?: updatedProfiles.firstOrNull()
+                if (restored != null) {
+                    applyProfile(appContext, restored.id)
+                }
+            }
             saveSubscription(
                 sub.copy(
                     name = groupName,

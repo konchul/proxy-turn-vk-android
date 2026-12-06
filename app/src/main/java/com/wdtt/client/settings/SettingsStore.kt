@@ -198,14 +198,18 @@ class SettingsStore(context: Context) {
         }
 
         fun normalizeObfsMode(mode: String?): String {
-            return if (mode.equals("video", ignoreCase = true)) "video" else "audio"
+            return when {
+                mode.equals("video", ignoreCase = true) -> "video"
+                mode.equals("unified", ignoreCase = true) -> "unified"
+                else -> "audio"
+            }
         }
 
         fun normalizeConnectionMode(mode: String?): String {
             return when {
                 mode.equals(CONNECTION_MODE_SOCKS, ignoreCase = true) -> CONNECTION_MODE_SOCKS
-                mode.equals(CONNECTION_MODE_RAWTUN, ignoreCase = true) -> CONNECTION_MODE_RAWTUN
-                else -> CONNECTION_MODE_VPN
+                mode.equals(CONNECTION_MODE_VPN, ignoreCase = true) -> CONNECTION_MODE_VPN
+                else -> CONNECTION_MODE_RAWTUN
             }
         }
 
@@ -214,7 +218,11 @@ class SettingsStore(context: Context) {
         fun socksListenAddress(port: Int): String = "127.0.0.1:${normalizeSocksPort(port)}"
 
         fun obfsModeDisplay(mode: String): String {
-            return if (normalizeObfsMode(mode) == "video") "Видеозвонок (H.264)" else "Аудиозвонок (OPUS)"
+            return when (normalizeObfsMode(mode)) {
+                "video" -> "Видеозвонок (H.264)"
+                "unified" -> "Голос + видео (OPUS + H.264)"
+                else -> "Аудиозвонок (OPUS)"
+            }
         }
 
         /** DNS для Go-резолвера (login.vk.ru, api.vk.me). */
@@ -361,12 +369,12 @@ class SettingsStore(context: Context) {
     val noDtlsEnabled: Flow<Boolean> = dataStore.data.map { it[NO_DTLS_ENABLED] ?: false }
     val serverDirectPort: Flow<Int> = dataStore.data.map { it[SERVER_DIRECT_PORT] ?: 56002 }
     val serverRawPort: Flow<Int> = dataStore.data.map { it[SERVER_RAW_PORT] ?: 56003 }
-    /** Raw AES: raw-режим поверх нового протокола (порт 46000, AES-256-GCM). */
-    val rawAesMode: Flow<Boolean> = dataStore.data.map { it[RAW_AES_MODE] ?: false }
+    /** Raw AES: raw-режим поверх нового протокола (порт 46000, AES-256-GCM). По умолчанию включено. */
+    val rawAesMode: Flow<Boolean> = dataStore.data.map { it[RAW_AES_MODE] ?: true }
     /** AES-порт, задеплоенный на сервере (для авто-подстановки при выборе AES). */
     val serverAesPort: Flow<Int> = dataStore.data.map { it[SERVER_AES_PORT] ?: 46000 }
-    /** TURN-relay по TCP вместо UDP — обход UDP-душения на некоторых сетях (напр. Ростелеком). По умолчанию включено. */
-    val turnTcpEnabled: Flow<Boolean> = dataStore.data.map { it[TURN_TCP_ENABLED] ?: true }
+    /** TURN-relay по TCP вместо UDP — обход UDP-душения на некоторых сетях (напр. Ростелеком). По умолчанию выключено (UDP). */
+    val turnTcpEnabled: Flow<Boolean> = dataStore.data.map { it[TURN_TCP_ENABLED] ?: false }
     val sni: Flow<String> = dataStore.data.map { it[SNI] ?: "" }
 
     val deployIp: Flow<String> = dataStore.data.map { it[DEPLOY_IP] ?: "" }

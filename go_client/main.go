@@ -184,7 +184,7 @@ func main() {
 	vkAnonPath := flag.String("vk-anon-path", "vkcalls", "анонимный путь VK TURN (vkcalls/legacy)")
 	vkCredsFile := flag.String("vk-creds-file", "", "файл с TURN кредами от аккаунта VK")
 	goDNS := flag.String("go-dns", "yandex", "DNS для VK (yandex/cloudflare/google, doh-yandex/doh-cloudflare/doh-google, custom:IP или doh:URL)")
-	obfsMode := flag.String("obfs", "audio", "режим обфускации (audio/video)")
+	obfsMode := flag.String("obfs", "audio", "режим обфускации (audio/video/unified)")
 	teamsCache := flag.String("teams-cache", "", "файл кэша кредов VK Teams (только -vk-auth teams)")
 	checkHashes := flag.Bool("check-hashes", false, "проверить VK-хеши и выйти")
 	connMode := flag.String("mode", "vpn", "режим клиента (vpn|socks|rawtun)")
@@ -496,6 +496,10 @@ func main() {
 		case <-ctx.Done():
 		}
 	}()
+
+	if activeVkAuthMode == vkAuthModeTeams {
+		enableTeamsUseTracking()
+	}
 
 	var wg sync.WaitGroup
 	workerIDCounter := 1

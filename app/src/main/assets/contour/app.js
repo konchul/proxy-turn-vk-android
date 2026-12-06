@@ -104,7 +104,7 @@
   ];
   const dnsLabels = Object.fromEntries(dnsGroups.flatMap(([,items]) => items.map(([key,name]) => [key,name])));
   const state = {
-    page: "home", link: "down", section: "", mode: "vpn", teams: true, profiles: [], servers: [], groups: [], subscriptions: [],
+    page: "home", link: "down", section: "", mode: "rawtun", aes: true, tcp: false, mask: "audio", teams: true, profiles: [], servers: [], groups: [], subscriptions: [],
     active: "", role: "user", lang: "ru", dns: { key: "yandex" }, phases: [], logs: [], workers: 0, session: 0,
   };
   const t = text => {
@@ -116,7 +116,7 @@
     : t(state.error || "");
   let draft, ports, socksSettings, dns, hashes, exported, importText = "", server, access, passwordEdit, routeApps = [];
   let tunnelPing = {}, profilePing = "", hashProbe, hashStatuses = {}, countryQuery = "";
-  let picker = false, dnsList = false, activeGroup = "", busy = false, toastTimer;
+  let picker = false, dnsList = false, activeGroup = "", busy = false, subRefreshing = false, pendingDeleteSub = null, toastTimer;
   const pages = [];
   const panels = [];
   const pending = new Map();
@@ -159,6 +159,7 @@
   window.qwdttMessage = showError;
   async function refresh() {
     Object.assign(state, await native("snapshot"));
+    if (activeGroup && !(state.groups || []).some(g => g.id === activeGroup)) activeGroup = "";
     render();
   }
   const current = () => state.profiles.find(p => p.id === state.active);
@@ -248,10 +249,26 @@
   }
   function profilePage() {
     const items = state.profiles.filter(p => !activeGroup || p.groupId === activeGroup);
+    const activeSub = activeGroup
+      ? state.subscriptions.find(s => s.groupId === activeGroup)
+      : (state.subscriptions.length === 1 ? state.subscriptions[0] : null);
+    const showSubRefresh = state.subscriptions.length > 0 && (!activeGroup || !!activeSub);
+    const pillsHtml = state.groups.length
+      ? `${choice("group:","Все",!activeGroup)}${state.groups.map(g=>choice("group:"+g.id,g.name,activeGroup===g.id)).join("")}`
+      : "";
+    const manageSubHtml = state.subscriptions.length > 0
+      ? `<button type="button" class="cursor-interaction" data-act="subscribe">${t("Подписки")}</button>`
+      : "";
+    const refreshLabel = t(subRefreshing ? "Обновляется…" : "Обновить подписку");
+    const refreshIcon = `<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>`;
+    const refreshSubHtml = showSubRefresh
+      ? `<button type="button" class="qd-sub-refresh cursor-interaction" data-act="subscription.refresh:${esc(activeSub ? activeSub.id : "")}" aria-label="${esc(refreshLabel)}" title="${esc(refreshLabel)}" aria-busy="${subRefreshing}" ${subRefreshing ? "disabled" : ""}>${refreshIcon}</button>`
+      : "";
     return head("Профили",`<div class="qd-header-actions">
+      ${refreshSubHtml}
       ${items.length ? `<button class="qd-ping-action" data-act="ping" ${profilePing || lock() ? "disabled" : ""}>${t("Проверить пинг")}</button>` : ""}
       ${btn("add","Добавить профиль","[+]")}</div>`) +
-      (state.groups.length ? `<div class="qd-pills">${choice("group:","Все",!activeGroup)}${state.groups.map(g=>choice("group:"+g.id,g.name,activeGroup===g.id)).join("")}</div>` : "") +
+      (pillsHtml || manageSubHtml ? `<div class="qd-pills">${pillsHtml}${manageSubHtml}</div>` : "") +
       `<div class="qd-block">${items.map(p => `<div class="qd-profile-line">
         <button class="qd-select-profile cursor-interaction" data-act="profile:${esc(p.id)}" aria-pressed="${state.active===p.id}"><span class="qd-mono qd-accent" aria-hidden="true">${state.active===p.id ? "[+]" : "[ ]"}</span><span class="qd-profile-name">${profileTitle(p)}${state.active===p.id ? `<small>${t("Активный профиль")}</small>` : ""}</span></button>
         <span class="qd-profile-ping qd-mono" role="status" aria-busy="${profilePing===p.id}">${profilePing===p.id ? dots+`<span class="qd-sr">${t("Измерение пинга")}</span>` : p.ping!=null ? Number(p.ping)+" "+t("мс") : ""}</span>
@@ -288,7 +305,7 @@
       group("Режим подключения",Object.entries(modes).map(([key,label])=>choice("value:mode:"+key,label,state.mode===key,locked)).join("")) +
       (state.mode === "rawtun" ? group("Шифрование Raw",choice("value:aes:0","ChaCha20",!state.aes,locked)+choice("value:aes:1","AES-256",state.aes,locked)) : "") +
       group("TURN-транспорт",choice("value:tcp:0","UDP",!state.tcp,locked)+choice("value:tcp:1","TCP",state.tcp,locked)) +
-      group("Маскировка трафика",choice("value:mask:audio","Аудио",state.mask==="audio",locked,"OPUS")+choice("value:mask:video","Видео",state.mask==="video",locked,"H.264")) +
+      group("Маскировка трафика",choice("value:mask:audio","Аудио",state.mask==="audio",locked,"OPUS")+choice("value:mask:video","Видео",state.mask==="video",locked,"H.264")+choice("value:mask:unified","Голос + видео",state.mask==="unified",locked,"OPUS + H.264")) +
       (state.mode === "socks" ? link("socks","Настройки SOCKS5",">") : "") +
       link("ports","Порты") +
       (current() ? link("edit:"+state.active,"Параметры профиля",">") : "") +
@@ -430,8 +447,19 @@
       case "export": return section("Экспорт профиля",`<img class="qd-qr" alt="${t("QR профиля")}" src="${esc(exported.qr)}"><div class="qd-side-actions">${btn("copy-profile","Копировать ссылку")}${btn("save-profile-file","Сохранить файл")}</div>`);
       case "add": return section("Добавить профиль",link("edit","Вручную")+link("import.file","Из файла")+link("import.clip","Из буфера")+link("import.qr","Сканировать QR-код")+link("import.paste","Вставить настройки")+link("subscribe","Подписка"));
       case "paste": return section("Импорт профиля",form("paste",`<label class="qd-field"><span>${t("Ссылка или конфигурация")}</span><textarea name="raw" required>${esc(importText)}</textarea></label>`+submit("Импортировать")));
-      case "subscribe": return section("Подписка",form("subscribe",input("url","URL подписки","",'required type="url"')+submit("Добавить"))+
-        state.subscriptions.map(s=>link("subscription.refresh:"+s.id,s.name,"Обновить")).join(""));
+      case "subscribe": return section("Подписки",form("subscribe",input("url","URL подписки","",'required type="url"')+submit("Добавить"))+
+        (state.subscriptions.length ? `<div class="qd-sub-list">${state.subscriptions.map(s=>{
+          let host = s.url || "";
+          try { host = s.url ? new URL(s.url).host : ""; } catch {}
+          const meta = [host, s.count != null ? `${Number(s.count)} ${t("профилей")}` : ""].filter(Boolean).join(" · ");
+          return `<div class="qd-sub-item">
+            <div class="qd-sub-info"><strong>${esc(s.name)}</strong>${meta ? `<small>${esc(meta)}</small>` : ""}</div>
+            <div class="qd-sub-btns">
+              <button type="button" class="cursor-interaction" data-act="subscription.refresh:${esc(s.id)}" ${subRefreshing ? "disabled" : ""}>${t(subRefreshing ? "Обновляется…" : "Обновить")}</button>
+              <button type="button" class="qd-danger cursor-interaction" data-act="subscription.delete:${esc(s.id)}" ${subRefreshing ? "disabled" : ""}>${t("Удалить")}</button>
+            </div>
+          </div>`;
+        }).join("")}</div>` : `<p class="qd-note">${t("Подписок пока нет")}</p>`));
       case "apps": return section("Приложения",form("apps",`<div class="qd-app-list">${routeApps.map(a=>`<label class="qd-app">
         <span class="qd-app-icon" aria-hidden="true"><span>[+]</span><img src="icons/${encodeURIComponent(a.id)}.png" alt="" loading="lazy" draggable="false"></span>
         <span>${esc(a.label)}<small>${esc(a.id)}</small></span><input type="checkbox" name="app" value="${esc(a.id)}" ${a.selected?"checked":""}></label>`).join("")}</div>`+submit()));
@@ -521,7 +549,7 @@
   }
   function back() {
     const dialog = phone.querySelector(".qd-delete-dialog[open]");
-    if (dialog) { if (!busy) closeProfileDelete(dialog); return; }
+    if (dialog) { if (!busy) { pendingDeleteSub=null; closeDeleteDialog(dialog); } return; }
     if (picker) { picker=false; render("picker"); return; }
     if (state.section) {
       const closed=state.section;
@@ -537,31 +565,44 @@
   }
   window.qwdttBack = back;
 
-  function closeProfileDelete(dialog) {
+  function closeDeleteDialog(dialog) {
     dialog.close();
     dialog.remove();
   }
 
-  function confirmProfileDelete() {
-    if (busy || !draft?.id || phone.querySelector(".qd-delete-dialog")) return;
+  function openDeleteDialog(titleKey, nameText, cancelAct, confirmAct) {
+    if (busy || phone.querySelector(".qd-delete-dialog")) return;
     const dialog = document.createElement("dialog");
-    const profile = state.profiles.find(item => item.id === draft.id);
     dialog.className = "qd-delete-dialog";
     dialog.setAttribute("aria-labelledby","qd-delete-title");
     dialog.setAttribute("aria-describedby","qd-delete-name");
-    dialog.innerHTML = `<h2 id="qd-delete-title">${t("Удалить этот профиль?")}</h2>
-      <p id="qd-delete-name">${esc(profile?.name || draft.name)}</p>
+    dialog.innerHTML = `<h2 id="qd-delete-title">${t(titleKey)}</h2>
+      <p id="qd-delete-name">${esc(nameText)}</p>
       <p class="qd-error" data-delete-error role="status"></p>
       <div class="qd-delete-actions">
-        <button autofocus type="button" data-act="profile.delete.cancel">${t("Отмена")}</button>
-        <button type="button" data-act="profile.delete.confirm">${t("Удалить")}</button>
+        <button autofocus type="button" data-act="${esc(cancelAct)}">${t("Отмена")}</button>
+        <button type="button" data-act="${esc(confirmAct)}">${t("Удалить")}</button>
       </div>`;
     dialog.addEventListener("cancel",event=>{
       event.preventDefault();
-      if (!busy) closeProfileDelete(dialog);
+      if (!busy) { pendingDeleteSub=null; closeDeleteDialog(dialog); }
     });
     phone.append(dialog);
     dialog.showModal();
+  }
+
+  async function runDeleteDialog(target, action, args, onSuccess) {
+    const dialog=target.closest("dialog");
+    if (busy || !dialog?.open) return;
+    for (const button of dialog.querySelectorAll("button")) button.disabled=true;
+    await run(action,args,async()=>{
+      closeDeleteDialog(dialog);
+      await onSuccess();
+    },error=>{
+      if (dialog.open) dialog.querySelector("[data-delete-error]").textContent=t(error.message);
+      else showError(error);
+    });
+    for (const button of dialog.querySelectorAll("button")) button.disabled=false;
   }
 
   async function run(action,args,callback,onError=showError,onRequest) {
@@ -643,24 +684,44 @@
       case "import.file": case "import.qr": case "import.clip":
         if (state.section==="add") back();
         await mutate(action); return;
-      case "subscription.refresh": await mutate(action,{id:a}); return;
-      case "profile.delete": confirmProfileDelete(); return;
-      case "profile.delete.cancel": back(); return;
-      case "profile.delete.confirm": {
-        const dialog=target.closest("dialog");
-        if (busy || !dialog?.open) return;
-        for (const button of dialog.querySelectorAll("button")) button.disabled=true;
-        await run("profile.delete",{id:draft.id},async()=>{
-          closeProfileDelete(dialog);
-          back();
+      case "subscription.refresh": {
+        if (busy || subRefreshing) return;
+        subRefreshing = true;
+        render();
+        await run("subscription.refresh",{id:a || ""},async()=>{
+          subRefreshing = false;
           await refresh();
+          showError(t("Подписка обновлена"));
         },error=>{
-          if (dialog.open) dialog.querySelector("[data-delete-error]").textContent=t(error.message);
-          else showError(error);
+          subRefreshing = false;
+          render();
+          showError(error);
         });
-        for (const button of dialog.querySelectorAll("button")) button.disabled=false;
         return;
       }
+      case "subscription.delete":
+        pendingDeleteSub = state.subscriptions.find(item => item.id === a) || null;
+        if (pendingDeleteSub) openDeleteDialog("Удалить подписку?", pendingDeleteSub.name, "subscription.delete.cancel", "subscription.delete.confirm");
+        return;
+      case "subscription.delete.cancel": pendingDeleteSub = null; back(); return;
+      case "subscription.delete.confirm": {
+        if (!pendingDeleteSub?.id) return;
+        const sub = pendingDeleteSub;
+        await runDeleteDialog(target,"subscription.delete",{id:sub.id},async()=>{
+          pendingDeleteSub = null;
+          if (sub.groupId && activeGroup === sub.groupId) activeGroup = "";
+          await refresh();
+          showError(t("Подписка удалена"));
+        });
+        return;
+      }
+      case "profile.delete":
+        if (draft?.id) openDeleteDialog("Удалить этот профиль?", state.profiles.find(item => item.id === draft.id)?.name || draft.name, "profile.delete.cancel", "profile.delete.confirm");
+        return;
+      case "profile.delete.cancel": back(); return;
+      case "profile.delete.confirm":
+        if (draft?.id) await runDeleteDialog(target,"profile.delete",{id:draft.id},async()=>{ back(); await refresh(); });
+        return;
       case "apps": await run("bypass.apps",{},value=>{routeApps=value;open("apps");}); return;
       case "bypass-import": await mutate(action); return;
       case "bypass-export": await run("export.file",{kind:"bypass"},()=>{}); return;

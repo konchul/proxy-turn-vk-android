@@ -70,6 +70,7 @@ window.qwdttEnglish = {
   "Маскировка трафика": "Traffic masking",
   "Аудио": "Audio",
   "Видео": "Video",
+  "Голос + видео": "Voice + video",
   "Настройки SOCKS5": "SOCKS5 settings",
   "Порты": "Ports",
   "Параметры профиля": "Profile options",
@@ -205,5 +206,15 @@ window.qwdttEnglish = {
   "Порт должен быть от 1 до 65535": "Enter a port from 1 to 65535",
   "Вход в VK выполнен": "Signed in to VK",
   "Вход в VK не завершён": "VK sign-in incomplete",
-  "Не удалось проверить обновления": "Could not check for updates"
+  "Не удалось проверить обновления": "Could not check for updates",
+  "Обновить подписку": "Refresh subscription",
+  "Обновляется…": "Refreshing…",
+  "Подписка обновлена": "Subscription updated",
+  "Нет подписок": "No subscriptions",
+  "Подписки": "Subscriptions",
+  "Подписок пока нет": "No subscriptions added",
+  "Удалить подписку?": "Delete this subscription?",
+  "Подписка удалена": "Subscription deleted",
+  "Подписка не найдена": "Subscription not found",
+  "профилей": "profiles"
 };

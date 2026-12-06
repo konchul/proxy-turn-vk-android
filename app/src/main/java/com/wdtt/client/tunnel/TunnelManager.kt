@@ -1141,7 +1141,7 @@ object TunnelManager {
                             }
                             val ip = fields["IP"].orEmpty()
                             val dnsCsv = fields["DNS"].orEmpty()
-                            val mtu = fields["MTU"]?.toIntOrNull() ?: 1350
+                            val mtu = fields["MTU"]?.toIntOrNull() ?: 1280
                             val rawParams = currentParams
                             val rawCtx = lastContext?.get()
                             if (ip.isEmpty() || rawCtx == null) {
@@ -2100,6 +2100,8 @@ object TunnelManager {
         "[WRAP] Handshake не подтвердился ($count). " +
             "Возможно: неверный пароль, сервер недоступен, UDP режет оператор или wdtt-server не запущен"
 
+    private val ipPortRegex = Regex("""\b\d{1,3}(?:\.\d{1,3}){3}:\d{1,5}\b""")
+
     private fun shortenWorkerError(line: String): String {
         val attempt = Regex("попытка\\s+(\\d+)", RegexOption.IGNORE_CASE)
             .find(line)?.groupValues?.getOrNull(1)
@@ -2114,13 +2116,13 @@ object TunnelManager {
             lower.contains("wrap_auth_timeout") || lower.contains("dtls timeout") ->
                 "WRAP/DTLS не подтверждён"
             lower.contains("context canceled") ->
-                "DTLS handshake прерван"
+                "соединение прервано"
             lower.contains("connection refused") ->
                 "сервер отклонил подключение"
             lower.contains("connection reset") ->
                 "сервер сбросил соединение"
             lower.contains("timeout") || lower.contains("deadline") ->
-                "таймаут DTLS handshake"
+                "таймаут"
             lower.contains("turn квота") || lower.contains("quota") ->
                 "исчерпана квота TURN"
             lower.contains("turn allocate") ->
@@ -2130,9 +2132,11 @@ object TunnelManager {
             else ->
                 line.substringAfter(": ", line).take(96)
         }
+        val address = ipPortRegex.find(line)?.value
         return buildString {
             append(prefix)
             append(core)
+            if (address != null && !core.contains(address)) append(" — $address")
             if (attempt != null) append(" (попытка $attempt)")
         }
     }
@@ -2199,8 +2203,8 @@ data class TunnelParams(
     val vkAuthMode: String = "anonymous", // "account" или "anonymous"
     val vkAnonPath: String = "vkcalls", // "vkcalls" или "legacy" (только anonymous)
     val goDnsArg: String = "yandex", // yandex/cloudflare/google, doh-*, custom:IP, doh:URL
-    val obfsMode: String = "audio", // "audio" or "video"
-    val connectionMode: String = SettingsStore.CONNECTION_MODE_VPN, // vpn | socks | box
+    val obfsMode: String = "audio", // "audio", "video", "unified"
+    val connectionMode: String = SettingsStore.CONNECTION_MODE_RAWTUN, // rawtun | vpn | socks
     val socksPort: Int = SettingsStore.DEFAULT_SOCKS_PORT,
     val socksAuthEnabled: Boolean = false,
     val socksUsername: String = "",

@@ -20,8 +20,66 @@ data class ParsedRemoteSubscription(
 
 object SubscriptionImport {
     private val configLinkPrefix = Regex("^(qwdtt|27white):(?://)?config(?=[?#]|$)", RegexOption.IGNORE_CASE)
+    private val subDeepLinkPrefix = Regex("^(qwdtt|27white):(?://)?(sub|add)(?=[/?#]|$)", RegexOption.IGNORE_CASE)
 
     internal fun isConfigLink(text: String): Boolean = configLinkPrefix.containsMatchIn(text)
+
+    internal fun isSubscriptionDeepLink(text: String): Boolean =
+        subDeepLinkPrefix.containsMatchIn(text.trim().removePrefix("\uFEFF"))
+
+    internal fun extractSubscriptionUrl(rawText: String): String? {
+        val trimmed = rawText.trim().removePrefix("\uFEFF")
+        val match = subDeepLinkPrefix.find(trimmed) ?: return null
+        val action = match.groupValues[2].lowercase()
+        val withoutFragment = trimmed.substring(match.range.last + 1).substringBefore('#')
+        val candidate = if (action == "add") {
+            val afterSlash = withoutFragment.removePrefix("/")
+            if (afterSlash.startsWith("?")) parseQueryParam(afterSlash.substring(1), "url", "sub")
+            else percentDecode(afterSlash)
+        } else {
+            val query = withoutFragment.substringAfter('?', "")
+            parseQueryParam(query, "url", "sub")
+        }?.trim().orEmpty()
+        require(
+            candidate.startsWith("http://", ignoreCase = true) ||
+                candidate.startsWith("https://", ignoreCase = true)
+        ) { "Некорректная ссылка подписки" }
+        return candidate
+    }
+
+    private fun parseQueryParam(query: String, vararg names: String): String? {
+        if (query.isBlank()) return null
+        for (part in query.split('&')) {
+            val eqIdx = part.indexOf('=')
+            val key = percentDecode(if (eqIdx >= 0) part.substring(0, eqIdx) else part).trim().lowercase()
+            if (key in names) {
+                val value = if (eqIdx >= 0) part.substring(eqIdx + 1) else ""
+                return percentDecode(value)
+            }
+        }
+        return null
+    }
+
+    private fun percentDecode(input: String): String {
+        if ('%' !in input) return input
+        val out = java.io.ByteArrayOutputStream(input.length)
+        var i = 0
+        while (i < input.length) {
+            val ch = input[i]
+            if (ch == '%' && i + 2 < input.length) {
+                val hex = input.substring(i + 1, i + 3).toIntOrNull(16)
+                if (hex != null) {
+                    out.write(hex)
+                    i += 3
+                    continue
+                }
+            }
+            val bytes = ch.toString().toByteArray(Charsets.UTF_8)
+            out.write(bytes)
+            i++
+        }
+        return out.toString(Charsets.UTF_8.name())
+    }
 
     suspend fun fetch(url: String): Result<ParsedRemoteSubscription> = withContext(Dispatchers.IO) {
         try {
@@ -144,6 +202,21 @@ object SubscriptionImport {
         return list
     }
 
+    internal fun normalizeCountryFlag(raw: String?): String {
+        val trimmed = raw?.trim().orEmpty()
+        if (trimmed.isEmpty()) return ""
+        if (trimmed.length == 2 && trimmed.all { it in 'a'..'z' || it in 'A'..'Z' }) {
+            return trimmed.uppercase()
+        }
+        val cps = trimmed.codePoints().toArray()
+        if (cps.size == 2 && cps.all { it in 0x1F1E6..0x1F1FF }) {
+            val first = ('A'.code + (cps[0] - 0x1F1E6)).toChar()
+            val second = ('A'.code + (cps[1] - 0x1F1E6)).toChar()
+            return "$first$second"
+        }
+        return ""
+    }
+
     private fun parseProfileObject(jsonObj: JSONObject): ConnectionProfile? {
         val name = jsonObj.optString("name", "Imported")
         val peer = jsonObj.optString("peer", "")
@@ -153,6 +226,7 @@ object SubscriptionImport {
         val port = jsonObj.optInt("port", jsonObj.optInt("listenPort", 9000))
         val pass = jsonObj.optString("password", jsonObj.optString("pass", ""))
         val traffic = jsonObj.optDouble("trafficMb", jsonObj.optDouble("trafficUsedMb", 0.0))
+        val flagRaw = jsonObj.optString("flag").ifBlank { jsonObj.optString("countryFlag") }
         return ConnectionProfile(
             id = UUID.randomUUID().toString(),
             name = name,
@@ -164,7 +238,7 @@ object SubscriptionImport {
             trafficMb = traffic.coerceAtLeast(0.0),
             groupId = "",
             useGlobalHashes = hashes.isBlank(),
-            countryFlag = jsonObj.optString("flag"),
+            countryFlag = normalizeCountryFlag(flagRaw),
         )
     }
 
@@ -182,6 +256,7 @@ object SubscriptionImport {
             val workers = uri.getQueryParameter("workers")?.toIntOrNull() ?: defaultWorkers
             val port = uri.getQueryParameter("port")?.toIntOrNull() ?: 9000
             val pass = uri.getQueryParameter("pass") ?: uri.getQueryParameter("password") ?: ""
+            val flagRaw = uri.getQueryParameter("flag") ?: uri.getQueryParameter("countryFlag")
             ConnectionProfile(
                 id = UUID.randomUUID().toString(),
                 name = name,
@@ -191,7 +266,7 @@ object SubscriptionImport {
                 listenPort = port,
                 password = pass,
                 useGlobalHashes = hashes.isBlank(),
-                countryFlag = uri.getQueryParameter("flag").orEmpty(),
+                countryFlag = normalizeCountryFlag(flagRaw),
             )
         } catch (_: Exception) {
             null
