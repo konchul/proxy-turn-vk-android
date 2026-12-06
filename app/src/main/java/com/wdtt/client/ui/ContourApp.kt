@@ -248,6 +248,7 @@ internal class ContourApp(private val activity: MainActivity) {
             "aes" to settings.rawAesMode.first(), "tcp" to settings.turnTcpEnabled.first(),
             "mask" to settings.obfsMode.first(), "noDtls" to settings.noDtlsEnabled.first(),
             "verbose" to settings.detailedLogs.first(), "wifi" to settings.stopOnWifi.first(),
+            "teams" to settings.vkTeamsCreds.first(),
             "lang" to settings.contourLanguage.first(), "version" to BuildConfig.VERSION_NAME,
             "autoRoutes" to settings.bypassAutoRefresh.first(), "whitelist" to settings.isWhitelist.first(),
             "routes" to settings.bypassRoutes.first(), "socksPort" to settings.socksPort.first(), "socksAuth" to settings.socksAuthEnabled.first(),
@@ -395,7 +396,9 @@ internal class ContourApp(private val activity: MainActivity) {
         val selected = settings.currentProfileId.first()
         if (selected.isBlank() && settings.peer.first().isBlank()) error("Выберите профиль")
         check(settings.connectionPassword.first().isNotBlank()) { "Укажите пароль в настройках профиля" }
-        check(hashes(settings.vkHashes.first()).isNotEmpty()) { "Добавьте VK-хеши в настройках профиля" }
+        if (!settings.vkTeamsCreds.first()) {
+            check(hashes(settings.vkHashes.first()).isNotEmpty()) { "Добавьте VK-хеши в настройках профиля" }
+        }
         val mode = settings.connectionMode.first()
         if (mode == SettingsStore.CONNECTION_MODE_SOCKS && settings.socksAuthEnabled.first()) {
             check(settings.socksUsername.first().isNotBlank() && settings.socksPassword.first().isNotBlank()) { "Укажите логин и пароль SOCKS5" }
@@ -430,6 +433,7 @@ internal class ContourApp(private val activity: MainActivity) {
 
     private suspend fun editor(id: String): JSONObject {
         val p = if (id.isBlank()) null else profile(id)
+        val teams = settings.vkTeamsCreds.first()
         val display = Locale.forLanguageTag(settings.contourLanguage.first())
         val order = Collator.getInstance(display)
         val countries = Locale.getISOCountries().map { it to Locale("", it).getDisplayCountry(display) }
@@ -439,8 +443,9 @@ internal class ContourApp(private val activity: MainActivity) {
             "hashes" to JSONArray(hashes(if (p == null) settings.globalVkHashes.first() else effectiveHashes(p))),
             "password" to p?.password.orEmpty(), "flag" to p?.countryFlag.orEmpty(),
             "countries" to array(countries) { (code, name) -> obj("code" to code, "name" to name) },
-            "workers" to (p?.workersPerHash ?: 9),
-            "groupId" to p?.groupId.orEmpty(), "vk" to settings.vkAnonPath.first(),
+            "workers" to (p?.workersPerHash ?: if (teams) 18 else 9),
+            "groupId" to p?.groupId.orEmpty(), "teams" to teams,
+            "vk" to settings.vkAnonPath.first(),
             "account" to (settings.vkAuthMode.first() == "account"),
         )
     }
@@ -448,23 +453,33 @@ internal class ContourApp(private val activity: MainActivity) {
     private suspend fun saveProfile(args: JSONObject) {
         val id = args.optString("id")
         val prior = if (id.isBlank()) null else profile(id)
+        val teams = if (args.has("teams")) args.optBoolean("teams", true) else settings.vkTeamsCreds.first()
         val profileHashes = hashes(strings(args.optJSONArray("hashes")).joinToString(","))
-        val max = SettingsStore.maxAnonymousWorkers(profileHashes.size)
-        val requested = args.optInt("workers", 9)
-        val workers = ((requested.coerceIn(9, max) + 4) / 9) * 9
+        val account = !teams && args.optBoolean("account")
+        val max = SettingsStore.maxWorkers(account, profileHashes.size, teams)
+        val min = SettingsStore.minWorkers(account)
+        val requested = args.optInt("workers", if (teams) 18 else 9)
+        val workers = when {
+            teams -> SettingsStore.teamsWorkers(requested)
+            account -> requested.coerceIn(min, max)
+            else -> ((requested.coerceIn(min, max) + 4) / 9) * 9
+        }
         val name = args.required("name")
         val address = args.required("peer")
         val port = prior?.peer?.let(PeerAddress::port)
         val peer = if (port == null) address else PeerAddress.ensurePort(address, port)
         val flag = args.optString("flag", prior?.countryFlag.orEmpty()).uppercase()
-        val entry = (prior ?: ConnectionProfile(UUID.randomUUID().toString(), name, peer, "", 9, 9000, "")).copy(
+        val entry = (prior ?: ConnectionProfile(UUID.randomUUID().toString(), name, peer, "", workers, 9000, "")).copy(
             name = name, peer = peer, vkHashes = profileHashes.joinToString(","), workersPerHash = workers,
             password = args.optString("password", prior?.password.orEmpty()),
             countryFlag = flag.takeIf { it.matches(Regex("[A-Z]{2}")) }.orEmpty(),
             groupId = args.optString("groupId"), useGlobalHashes = false,
         )
-        settings.saveVkAnonPath(args.optString("vk", "vkcalls"))
-        settings.saveVkAuthMode(if (args.optBoolean("account")) "account" else "anonymous")
+        settings.saveVkTeamsCreds(teams)
+        if (!teams) {
+            settings.saveVkAnonPath(args.optString("vk", "vkcalls"))
+            settings.saveVkAuthMode(if (account) "account" else "anonymous")
+        }
         profiles.saveProfile(entry)
         if (settings.currentProfileId.first() == entry.id) profiles.applyProfile(activity, entry.id)
     }

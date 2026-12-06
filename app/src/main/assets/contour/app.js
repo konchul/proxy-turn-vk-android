@@ -104,7 +104,7 @@
   ];
   const dnsLabels = Object.fromEntries(dnsGroups.flatMap(([,items]) => items.map(([key,name]) => [key,name])));
   const state = {
-    page: "home", link: "down", section: "", mode: "vpn", profiles: [], servers: [], groups: [], subscriptions: [],
+    page: "home", link: "down", section: "", mode: "vpn", teams: true, profiles: [], servers: [], groups: [], subscriptions: [],
     active: "", role: "user", lang: "ru", dns: { key: "yandex" }, phases: [], logs: [], workers: 0, session: 0,
   };
   const t = text => {
@@ -297,20 +297,31 @@
   const slots = values => Array.from({length:4},(_,index)=>values?.[index] || "");
   const hashCount = () => draft.hashes.filter(h => h.trim()).length;
   function profilePanel() {
-    const max = hashCount()*27, value = max ? Math.max(9,Math.min(Math.round(draft.workers/9)*9,max)) : 0;
+    const teams = draft.teams !== false;
+    const account = !teams && !!draft.account;
+    const min = account ? 1 : 9, step = account ? 1 : 9;
+    const max = teams ? 54 : account ? 4 : hashCount()*27;
+    const value = max ? (account ? Math.max(1,Math.min(Math.round(draft.workers),max)) : Math.max(9,Math.min(Math.round(draft.workers/9)*9,max))) : 0;
+    const hint = teams
+      ? t("Звонков будет создано: {n} · рек. 18–36").replace("{n}", value / 9)
+      : account
+        ? t("Макс. {n} потоков · аккаунт VK").replace("{n}", max)
+        : (max ? t("Макс. {n} потоков · шаг 9").replace("{n}",max) : t("Добавьте VK-хеш"));
     return section("Настройки профиля",form("profile",
       input("name","Название",draft.name,'required maxlength="80"') +
       input("peer","IP или домен",draft.peer,'required spellcheck="false"') +
       `<button class="qd-row qd-country-trigger" type="button" data-act="country"><span>${t("Флаг")}</span>
         <span class="qd-name">${flag(draft.flag)}${esc(draft.countries.find(country=>country.code===draft.flag)?.name || t("Без флага"))} <span aria-hidden="true">&gt;</span></span></button>` +
       secretInput("password","Пароль туннеля",draft.password) +
-      link("hashes","VK-хеши","[ "+hashCount()+" / 4 ] >") +
       `<div class="qd-power"><header><label for="workers">${t("Мощность")}</label><output id="power-output">${value}</output></header>
-      <input id="workers" name="workers" type="range" min="${max ? 9 : 0}" max="${max}" step="9" value="${value}" ${max?"":"disabled"}>
-      <small>${max ? t("Макс. {n} потоков · шаг 9").replace("{n}",max) : t("Добавьте VK-хеш")}</small></div>` +
-      group("Режим VK",choice("draft.vk:vkcalls","Звонок",draft.vk==="vkcalls")+choice("draft.vk:legacy","Капча",draft.vk==="legacy")) +
-      sw("draft.account","Вход через аккаунт VK",draft.account) +
-      (draft.account ? link("vk-login","Войти в VK",">") : "") +
+      <input id="workers" name="workers" type="range" min="${max ? min : 0}" max="${max}" step="${step}" value="${value}" ${max?"":"disabled"}>
+      <small id="power-hint">${hint}</small></div>` +
+      group("Способ",choice("draft.teams:1","VK Teams",teams)+choice("draft.teams:0","Ссылки VK",!teams)) +
+      `<p class="qd-note">${t(teams ? "Ничего настраивать не нужно: ни ссылок на звонки, ни входа в VK." : "Запасной способ: нужны свои ссылки на звонки VK.")}</p>` +
+      (!teams ? link("hashes","VK-хеши","[ "+hashCount()+" / 4 ] >") +
+        sw("draft.account","Вход через аккаунт VK",draft.account) +
+        (draft.account ? link("vk-login","Войти в VK",">") :
+          group("Режим VK",choice("draft.vk:vkcalls","Звонок",draft.vk==="vkcalls")+choice("draft.vk:legacy","Капча",draft.vk==="legacy"))) : "") +
       (draft.id && state.groups.length ? `<label class="qd-field"><span>${t("Папка")}</span><select name="groupId"><option value="">${t("Без папки")}</option>${state.groups.map(g=>`<option value="${esc(g.id)}" ${draft.groupId===g.id?"selected":""}>${esc(g.name)}</option>`).join("")}</select></label>` :"") +
       submit() + (draft.id ? link("export","Экспорт профиля") + `<div class="qd-side-actions">${btn("profile.delete","Удалить профиль")}</div>` : "")));
   }
@@ -576,6 +587,10 @@
     const progress = total ? (Number(node.value)-Number(node.min))*100/total : 0;
     node.style.setProperty("--qd-progress", progress+"%");
     phone.querySelector("#power-output").value = node.value;
+    const hint = phone.querySelector("#power-hint");
+    if (hint && draft && draft.teams !== false) {
+      hint.textContent = t("Звонков будет создано: {n} · рек. 18–36").replace("{n}", Number(node.value) / 9);
+    }
   }
   async function measureProfilePing() {
     if (busy || profilePing || lock()) return;
@@ -605,6 +620,7 @@
       case "country": updateDraft(); countryQuery=""; open("country"); return;
       case "flag": draft.flag=a; back(); return;
       case "hashes": updateDraft(); hashes=slots(draft.hashes); hashStatuses={}; hashMessage=""; open("hashes"); return;
+      case "draft.teams": updateDraft(); draft.teams=a==="1"; render(target.dataset.act); return;
       case "draft.account": updateDraft(); draft.account=!draft.account; render("draft.account"); return;
       case "draft.vk": updateDraft(); draft.vk=a; render(target.dataset.act); return;
       case "vk-login": updateDraft(); await run("vk.login",{},showError); return;

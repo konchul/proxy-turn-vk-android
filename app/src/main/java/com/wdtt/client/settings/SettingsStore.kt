@@ -36,6 +36,33 @@ class SettingsStore(context: Context) {
             return n * WORKERS_PER_VK_GROUP * 3
         }
 
+        /**
+         * VK Teams: каждые 9 потоков — это отдельный гость и звонок, поэтому
+         * потолок не зависит от числа ссылок и держится небольшим.
+         */
+        const val TEAMS_MAX_WORKERS = 54
+
+        /** Стоит вместо хеша звонка там, где он обязателен (go_client/creds_teams.go). */
+        const val TEAMS_LINK_PLACEHOLDER = "vkteams"
+
+        /** Потоков в режиме VK Teams: кратно 9, от 9 до [TEAMS_MAX_WORKERS]. */
+        fun teamsWorkers(requested: Int): Int =
+            requested.coerceIn(WORKERS_PER_VK_GROUP, TEAMS_MAX_WORKERS) /
+                WORKERS_PER_VK_GROUP * WORKERS_PER_VK_GROUP
+
+        /** Файл кэша кредов VK Teams (флаг -teams-cache Go-клиента). */
+        fun teamsCacheFile(context: Context): java.io.File =
+            java.io.File(context.filesDir, "teams_creds.json")
+
+        fun maxWorkers(accountMode: Boolean, hashCount: Int, teams: Boolean = false): Int = when {
+            teams -> TEAMS_MAX_WORKERS
+            accountMode -> VK_ACCOUNT_MAX_WORKERS
+            else -> maxAnonymousWorkers(hashCount)
+        }
+
+        fun minWorkers(accountMode: Boolean): Int =
+            if (accountMode) 1 else WORKERS_PER_VK_GROUP
+
         private val Context.dataStore by preferencesDataStore("settings")
         private val PEER = stringPreferencesKey("peer")
         private val VK_HASHES = stringPreferencesKey("vk_hashes")
@@ -94,6 +121,7 @@ class SettingsStore(context: Context) {
 
         private val VK_AUTH_MODE = stringPreferencesKey("vk_auth_mode") // "account" or "anonymous"
         private val VK_ANON_PATH = stringPreferencesKey("vk_anon_path") // "vkcalls" or "legacy"
+        private val VK_TEAMS_CREDS = booleanPreferencesKey("vk_teams_creds")
         private val GO_DNS_PRESET = stringPreferencesKey("go_dns_preset") // yandex/cloudflare/google/custom
         private val GO_DNS_CUSTOM = stringPreferencesKey("go_dns_custom")
         private val GO_DNS_DOH_CUSTOM = stringPreferencesKey("go_dns_doh_custom")
@@ -381,6 +409,11 @@ class SettingsStore(context: Context) {
     val captchaSolveMethod: Flow<String> = dataStore.data.map { it[CAPTCHA_SOLVE_METHOD] ?: "auto" }
     val vkAuthMode: Flow<String> = dataStore.data.map { it[VK_AUTH_MODE] ?: "anonymous" }
     val vkAnonPath: Flow<String> = dataStore.data.map { it[VK_ANON_PATH] ?: "vkcalls" }
+    /**
+     * TURN-креды через VK Teams: без ссылки на звонок и аккаунта VK. Основной
+     * способ; false — «Ссылки VK» (анонимно или через аккаунт, см. [vkAuthMode]).
+     */
+    val vkTeamsCreds: Flow<Boolean> = dataStore.data.map { it[VK_TEAMS_CREDS] ?: true }
     val goDnsPreset: Flow<String> = dataStore.data.map { normalizeGoDnsPreset(it[GO_DNS_PRESET]) }
     val goDnsCustom: Flow<String> = dataStore.data.map { it[GO_DNS_CUSTOM] ?: "" }
     val goDnsDohCustom: Flow<String> = dataStore.data.map { it[GO_DNS_DOH_CUSTOM] ?: "" }
@@ -703,6 +736,12 @@ class SettingsStore(context: Context) {
         val normalized = if (mode.equals("anonymous", ignoreCase = true)) "anonymous" else "account"
         dataStore.edit { prefs ->
             prefs[VK_AUTH_MODE] = normalized
+        }
+    }
+
+    suspend fun saveVkTeamsCreds(enabled: Boolean) {
+        dataStore.edit { prefs ->
+            prefs[VK_TEAMS_CREDS] = enabled
         }
     }
 

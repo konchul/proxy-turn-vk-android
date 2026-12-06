@@ -247,7 +247,7 @@ class TunnelService : Service() {
                     turnTcp = store.turnTcpEnabled.first(),
                     detailedLogs = store.detailedLogs.first()
                 )
-                if (params.peer.isNotEmpty() && params.vkHashes.isNotEmpty()) {
+                if (params.peer.isNotEmpty() && (params.vkHashes.isNotEmpty() || store.vkTeamsCreds.first())) {
                     launch(Dispatchers.Main) {
                         startTunnel(params)
                     }
