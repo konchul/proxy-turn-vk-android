@@ -17,21 +17,38 @@ for cmd in curl openssl ip iptables systemctl; do
   command -v "$cmd" >/dev/null 2>&1 || { echo "missing required command: $cmd" >&2; exit 1; }
 done
 
+fetch() {
+  local url="$1" out="$2" max="$3" attempt code
+  for attempt in 1 2 3; do
+    code="000"
+    if code=$(curl -fsSL --connect-timeout 10 --max-time "$max" --write-out '%{http_code}' "$url" -o "$out" 2>/dev/null); then
+      return 0
+    fi
+    [ "$code" = "404" ] && return 4
+    sleep 1
+  done
+  return 1
+}
+
 download=$(mktemp)
 sums=$(mktemp)
 trap 'rm -f -- "$download" "$sums"' EXIT
 
 echo "Downloading $ASSET from the latest release..."
 base="https://github.com/$REPO/releases/latest/download"
-if ! status=$(curl -fsSL --write-out '%{http_code}' "$base/$ASSET" -o "$download"); then
-  [ "$status" = "404" ] || { echo "download failed (HTTP $status)" >&2; exit 1; }
+rc=0
+fetch "$base/$ASSET" "$download" 45 || rc=$?
+if [ "$rc" -eq 4 ]; then
   echo "Latest release has no server binary. Downloading from $FALLBACK_TAG..."
   base="https://github.com/$REPO/releases/download/$FALLBACK_TAG"
-  curl -fsSL "$base/$ASSET" -o "$download"
+  fetch "$base/$ASSET" "$download" 45
+elif [ "$rc" -ne 0 ]; then
+  echo "Failed to download $ASSET" >&2
+  exit 1
 fi
 [ -s "$download" ] || { echo "downloaded binary is empty" >&2; exit 1; }
 
-if command -v sha256sum >/dev/null 2>&1 && curl -fsSL "$base/SHA256SUMS.txt" -o "$sums" 2>/dev/null; then
+if command -v sha256sum >/dev/null 2>&1 && fetch "$base/SHA256SUMS.txt" "$sums" 12; then
   expected="$(grep -E "^[0-9a-f]{64}[[:space:]]+(\./)?$ASSET\$" "$sums" | awk '{print $1}' | head -n1 || true)"
   if [ -n "$expected" ]; then
     actual="$(sha256sum "$download" | awk '{print $1}')"
